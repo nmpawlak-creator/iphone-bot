@@ -1,0 +1,83 @@
+# === CENY DOCELOWE (Twoja cena zakupu) ===
+# Bot powiadamia, jeśli cena <= cena_docelowa * (1 + tolerancja)
+# (bo i tak negocjujesz w dół)
+tolerancja: 0.20
+
+ceny:
+  "15": 1500
+  "15 pro": 1600
+  "15 pro max": 1600
+  "16": 1850
+  "16 pro": 2000
+  "16 pro max": 2000
+
+# Za ile SPRZEDAJESZ dany model (uzupełnij - wtedy bot liczy zysk netto w powiadomieniu)
+cena_sprzedazy:
+  # "15": 2000
+  # "15 pro": 2300
+  # "15 pro max": 2600
+  # "16": 2400
+  # "16 pro": 3000
+  # "16 pro max": 3400
+
+koszty:
+  wysylka: 20                  # zł za przesyłkę do Ciebie
+  oplata_kupujacego_proc: 5    # ochrona kupującego Vinted/OLX ~5%
+  oplata_sprzedazy_proc: 0     # prowizja przy odsprzedaży (np. Allegro ~10%)
+
+min_ocena_ai: 4                # oferta w Twojej cenie lub taniej: wymagana ocena AI (1-5)
+min_ocena_powyzej_celu: 5      # oferta DROŻSZA niż Twoja cena: tylko perełki 5/5 (z argumentami do negocjacji)
+min_bateria: 90         # % - poniżej odrzucamy
+co_ile_sekund: 90        # jak często sprawdzać
+
+zrodla:
+  olx: true
+  vinted: true
+  allegro_lokalnie: true
+  sprzedajemy: true
+  facebook: true          # bez logowania, rotuje duże miasta
+  outlety: true           # MediaMarkt + Media Expert: outlet, zwroty, odnowione
+  amazon_zwroty: false    # Amazon Drugi Obieg - blokuje boty po 1-2 zapytaniach, niestabilne
+
+# Słowa, które od razu dyskwalifikują ofertę (sprawdzane w tytule i opisie)
+slowa_zakazane:
+  - rysa
+  - rysy
+  - rysk
+  - pęk
+  - pek
+  - zbit
+  - uszkodz
+  - na części
+  - na czesci
+  - icloud
+  - blokad
+  - wymienian
+  - wymiana baterii
+  - nieoryginal
+  - zamiennik
+  - face id nie
+  - faceid nie
+  - nie działa
+  - nie dziala
+  - wada
+  - wady
+  - odprys
+  - wgniec
+  - zielona linia
+  - serwis
+  - atrapa
+  - zamienię
+  - zamienie
+  - kupię
+  - kupie
+  - etui na
+  - szkło
+  # typowe zwroty oszustów
+  - whatsapp
+  - zaliczk
+  - przedpłat
+  - przedplat
+  - blik na numer
+  - raty
+  - kontakt tylko tel

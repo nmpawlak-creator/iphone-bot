@@ -1,0 +1,48 @@
+name: iphone-bot
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"     # co 6 h nowy blok pracy (każdy trwa ~5 h 45 min)
+  workflow_dispatch: {}        # ręczne uruchomienie: zakładka Actions -> Run workflow
+
+concurrency:
+  group: iphone-bot
+  cancel-in-progress: false    # nie uruchamiaj dwóch botów naraz
+
+jobs:
+  bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      # pamięć bota (widziane oferty, historia cen, mediana rynku) między uruchomieniami
+      - name: Przywróć bazę
+        uses: actions/cache/restore@v4
+        with:
+          path: seen.db
+          key: botdb-${{ github.run_id }}
+          restore-keys: botdb-
+
+      - name: Uruchom bota
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          TG_CHAT: ${{ secrets.TG_CHAT }}
+          GEMINI_KEY: ${{ secrets.GEMINI_KEY }}
+          MAX_RUNTIME: "20400"   # 5 h 40 min
+          PYTHONUNBUFFERED: "1"
+        run: python bot.py
+
+      - name: Zapisz bazę
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: seen.db
+          key: botdb-${{ github.run_id }}

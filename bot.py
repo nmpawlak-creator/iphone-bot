@@ -102,7 +102,10 @@ def fetch_olx(q):
         out.append(dict(id=f"olx-{o['id']}", src="OLX", title=o["title"], url=o["url"], price=price,
                         desc=re.sub(r"<[^>]+>", " ", o.get("description", "")), photos=photos,
                         city=(o.get("location", {}).get("city") or {}).get("name", ""),
-                        seller=f"{user.get('name','?')}, konto od {str(user.get('created',''))[:10]}"))
+                        seller=f"{user.get('name','?')}, konto od {str(user.get('created',''))[:10]}",
+                        seller_id=f"olx-{user.get('id')}", seller_created=str(user.get("created", ""))[:10],
+                        business=bool(o.get("business")),
+                        olx_delivery=bool(((o.get("delivery") or {}).get("rock") or {}).get("active"))))
     return out
 
 
@@ -306,6 +309,14 @@ def vinted_details(o):
         m = re.search(r'"description":"((?:[^"\\]|\\.)*)"', h)
         if m:
             o["desc"] = json.loads(f'"{m.group(1)}"').replace("\\n", "\n").replace("\\/", "/")
+        fc = re.search(r'"feedback_count":(\d+)', h)
+        fr = re.search(r'"feedback_reputation":([\d.]+)', h)
+        if fc:
+            o["feedback_count"] = int(fc.group(1))
+        if fr:
+            o["feedback_reputation"] = float(fr.group(1))
+        o["seller"] = f"Vinted, ocen: {o.get('feedback_count', '?')}" + \
+                      (f" (średnia {o['feedback_reputation'] * 5:.1f}/5)" if fr else "")
         # galeria tego ogłoszenia = tablica "photos" zawierająca miniaturę z wyszukiwarki
         key = o["photos"][0].split("/t/")[1].split("/")[0] if o["photos"] else None
         seg = h
@@ -371,6 +382,13 @@ do ok=false; podejrzenie oszustwa wpisz tylko w "ryzyko". Brak info o baterii/pa
 Kontekst: kupujący celuje w ok. {target} zł za ten model (używany). Ceny od ok. {low} zł wzwyż są realne
 na rynku wtórnym w Polsce i NIE są same w sobie podejrzane - podejrzana jest dopiero cena poniżej {low} zł.
 
+Sygnały ryzyka wykryte automatycznie (weź je pod uwagę, ale oceń sam): {flags}
+Typowe oszustwa na iPhone'ach w Polsce: przynęta cenowa 30-50% poniżej rynku, świeże konto, prośba o przelew/BLIK
+lub kontakt na WhatsApp poza platformą, fałszywy link do "przesyłki OLX/InPost", "jestem za granicą - tylko wysyłka",
+zdjęcia ze sklepu/internetu, kilka identycznych ogłoszeń, telefon "z blokadą iCloud/na abonament" przemilczany,
+podróbka (kopia z Chin) - zła czcionka, krzywe ramki, brak logo na tyle, nienaturalny aparat.
+Jeśli widzisz 2+ takie sygnały -> ryzyko "wysokie" i ocena max 2.
+
 Tytuł: {title}
 Cena: {price} zł {hist}
 Sprzedawca: {seller}
@@ -386,7 +404,7 @@ def ai_check(o):
             f"to dobry argument do dalszej negocjacji)") if o.get("drop_from") else ""
     fields = {k: v for k, v in o.items() if k not in ("hist",)}
     parts = [{"text": AI_PROMPT.format(minb=CFG["min_bateria"], target=target, low=int(target * 0.7), gap=gap,
-                                       hist=hist, **fields)}]
+                                       hist=hist, flags="; ".join(o.get("scam_why") or []) or "brak", **fields)}]
     for url in o["photos"]:
         try:
             ir = requests.get(url, impersonate=IMP, timeout=15)
@@ -449,6 +467,11 @@ def notify(o, model, ai):
         msg += "🤝 <b>Jak zbić cenę:</b>\n" + "".join(f"• {a}\n" for a in ai["negocjacja"][:3])
     if ai.get("wiadomosc"):
         msg += f"✉️ <i>{ai['wiadomosc']}</i>\n"
+    if o.get("scam_why"):
+        msg += "⚠️ " + _h.escape("; ".join(o["scam_why"]), quote=False) + "\n"
+    if o["src"] == "OLX":
+        msg += ("✅ Kup z Przesyłką OLX dostępne - płać TYLKO przez OLX\n" if o.get("olx_delivery")
+                else "❗ Brak Przesyłki OLX - nie płać przelewem z góry, najlepiej odbiór osobisty\n")
     msg += f"👤 {o['seller']} {o['city']}\n🛒 {o['src']}"
     print("\n=== OKAZJA ===\n" + msg)
     if TG_TOKEN and tg_chat():
@@ -507,6 +530,62 @@ def market_value(model, gb=0, days=14):
     return None, 0, False
 
 
+# ---------- wykrywanie oszustw (reguły, przed AI) ----------
+SELLER_OFFERS = {}  # seller_id -> zbiór ofert iPhone tego sprzedawcy (w tym bloku pracy)
+CONTACT_RE = re.compile(
+    r"whats\s*app|wats\s*ap|telegram|t\.me/|wa\.me/|signal\b|viber|@gmail|@wp\.pl|@o2\.pl|@interia|@onet|"
+    r"kontakt\s+(?:tylko\s+)?(?:pod|na)\s+(?:numer|nr|tel)|napisz\s+(?:sms|na\s+numer)|"
+    r"(?<![\d.,])(?:\+?48[\s-]?)?[4-8]\d{2}[\s-]?\d{3}[\s-]?\d{3}(?![\d.,]|\s*(?:gb|tb|zł|zl|mah))", re.I)
+NEW_SEALED_RE = re.compile(r"\bnowy\b|nieu[żz]ywan|zafoliowan|nieotwierany|nierozpakowan|sealed|brand new", re.I)
+ABROAD_RE = re.compile(r"z\s+niemiec|z\s+anglii|z\s+uk\b|z\s+holandii|wysy[łl]ka\s+z\s+zagranicy|jestem\s+za\s+granic|"
+                       r"przebywam\s+za\s+granic|\bshipping\b|\bdelivery only\b", re.I)
+
+
+def scam_check(o, model, med):
+    """Zwraca (punkty, powody). >=5 pkt = odrzuć bez AI, 3-4 = podejrzane (wymagana ocena 5 i niskie ryzyko)."""
+    pts, why = 0, []
+    desc = o.get("desc") or ""
+    ratio = o["price"] / med if med else None
+    # progi luźne, bo Twoje ceny docelowe same są 20-40% poniżej rynku
+    cheap = ratio is not None and ratio < 0.7
+    if ratio is not None and ratio < 0.55:
+        pts += 3; why.append(f"cena {100 - ratio * 100:.0f}% poniżej rynku (typowa przynęta)")
+    elif cheap:
+        pts += 1; why.append(f"cena {100 - ratio * 100:.0f}% poniżej rynku")
+    sc = o.get("seller_created")
+    if sc:
+        try:
+            age = (time.time() - time.mktime(time.strptime(sc, "%Y-%m-%d"))) / 86400
+            if age < 30:
+                pts += 3; why.append(f"konto założone {age:.0f} dni temu")
+            elif age < 90:
+                pts += 2; why.append(f"młode konto ({age:.0f} dni)")
+        except ValueError:
+            pass
+    if o["src"] == "OLX" and not o.get("olx_delivery") and cheap:
+        pts += 2; why.append("brak 'Kup z Przesyłką OLX' przy niskiej cenie (oszuści chcą przelewu)")
+    if CONTACT_RE.search(desc):
+        pts += 3; why.append("kontakt poza platformą (numer / WhatsApp / mail w opisie)")
+    if NEW_SEALED_RE.search(o["title"] + " " + desc) and cheap:
+        pts += 2; why.append("'nowy/zafoliowany' za ułamek ceny")
+    if ABROAD_RE.search(desc):
+        pts += 2; why.append("sprzedawca za granicą / tylko wysyłka")
+    fc = o.get("feedback_count")
+    if fc is not None:
+        if fc == 0:
+            pts += 2; why.append("Vinted: 0 ocen sprzedawcy")
+        elif fc < 3:
+            pts += 1; why.append(f"Vinted: tylko {fc} oceny")
+    if (o.get("feedback_reputation") or 1) < 0.8:
+        pts += 2; why.append("Vinted: słabe oceny sprzedawcy")
+    sid = o.get("seller_id")
+    if sid:
+        SELLER_OFFERS.setdefault(sid, set()).add(o["id"])
+        if len(SELLER_OFFERS[sid]) >= 4 and not o.get("business"):
+            pts += 2; why.append(f"'osoba prywatna' z {len(SELLER_OFFERS[sid])} iPhone'ami naraz")
+    return pts, why
+
+
 # ---------- pętla ----------
 def process(o):
     old_price, notified_price = track(o)
@@ -541,6 +620,13 @@ def process(o):
             return
         db.execute("INSERT OR IGNORE INTO seen VALUES (?,?)", (fp, int(time.time()))); db.commit()
     o["drop_from"] = drop_from
+    med, _, _ = market_value(model, detect_gb(o["title"] + " " + (o.get("desc") or "")))
+    pts, why_scam = scam_check(o, model, med)
+    o["scam_pts"], o["scam_why"] = pts, why_scam
+    if pts >= 5:
+        STATS["scam"] = STATS.get("scam", 0) + 1
+        print(f"[SCAM {pts} pkt] {o['title']} {o['price']} zł: {why_scam}")
+        return
     ai = ai_check(o)
     if ai.get("retry"):
         if drop_from:  # przywróć starą cenę, żeby obniżka została wykryta w następnej rundzie
@@ -555,6 +641,11 @@ def process(o):
     need = CFG.get("min_ocena_ai", 4) if o["price"] <= target else CFG.get("min_ocena_powyzej_celu", 5)
     if ai.get("model_zgodny") is False:
         ai["ok"] = False
+    ryzyko = str(ai.get("ryzyko", "")).lower()
+    if ryzyko.startswith("wysok"):
+        ai["ok"] = False  # AI samo uznało ryzyko za wysokie -> nigdy nie wysyłamy
+    if (pts >= 3 or ryzyko.startswith("sred") or ryzyko.startswith("śred")) and not (ocena >= 5 and ryzyko.startswith("nisk")):
+        ai["ok"] = False  # podejrzane: przepuszczamy tylko ofertę bez zastrzeżeń
     if ai.get("ok") and ocena >= need:
         notify(o, model, ai)
         db.execute("UPDATE prices SET notified_price=? WHERE id=?", (o["price"], o["id"])); db.commit()
